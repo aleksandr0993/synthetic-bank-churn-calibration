@@ -1,0 +1,8 @@
+__pycache__/
+.venv/
+*.pyc
+*.png
+*.json
+.env*
+
+!docs/reliability.png
