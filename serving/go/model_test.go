@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -78,4 +79,124 @@ func TestSchemaValidation(t *testing.T) {
 			t.Fatal("accepted coefficient width")
 		}
 	})
+}
+
+func TestModelRequiredScalarParameters(t *testing.T) {
+	raw, err := os.ReadFile("../generated/model.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, field := range []string{"intercept", "sigmoid_a", "sigmoid_b"} {
+		for _, mode := range []string{"missing", "null", "zero"} {
+			t.Run(field+"/"+mode, func(t *testing.T) {
+				var model map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &model); err != nil {
+					t.Fatal(err)
+				}
+				var folds []map[string]json.RawMessage
+				if err := json.Unmarshal(model["folds"], &folds); err != nil {
+					t.Fatal(err)
+				}
+				switch mode {
+				case "missing":
+					delete(folds[0], field)
+				case "null":
+					folds[0][field] = json.RawMessage("null")
+				case "zero":
+					// A fitted scalar may legitimately be zero.
+					folds[0][field] = json.RawMessage("0")
+				}
+				model["folds"], err = json.Marshal(folds)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := json.Marshal(model)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(t.TempDir(), "model.json")
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				fitted, err := loadModel(path)
+				if mode == "zero" {
+					if err != nil {
+						t.Fatalf("explicit zero should be valid: %v", err)
+					}
+					p, err := fitted.predict(Record{})
+					if err != nil || !finite(p) || p < 0 || p > 1 {
+						t.Fatalf("predict: %v %v", p, err)
+					}
+				} else if err == nil {
+					t.Fatalf("%s %s should be rejected during load", field, mode)
+				}
+			})
+		}
+	}
+}
+
+func TestModelRequiredVectorElements(t *testing.T) {
+	raw, err := os.ReadFile("../generated/model.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, field := range []string{"numeric_median", "numeric_mean", "numeric_scale", "coefficients"} {
+		for _, mode := range []string{"null_element", "null_vector", "missing", "zero", "one"} {
+			t.Run(field+"/"+mode, func(t *testing.T) {
+				var model map[string]json.RawMessage
+				if err := json.Unmarshal(raw, &model); err != nil {
+					t.Fatal(err)
+				}
+				var folds []map[string]json.RawMessage
+				if err := json.Unmarshal(model["folds"], &folds); err != nil {
+					t.Fatal(err)
+				}
+				var values []json.RawMessage
+				if err := json.Unmarshal(folds[0][field], &values); err != nil {
+					t.Fatal(err)
+				}
+				switch mode {
+				case "missing":
+					delete(folds[0], field)
+				case "null_vector":
+					folds[0][field] = json.RawMessage("null")
+				default:
+					element := map[string]string{"null_element": "null", "zero": "0", "one": "1"}[mode]
+					values[0] = json.RawMessage(element)
+					encoded, err := json.Marshal(values)
+					if err != nil {
+						t.Fatal(err)
+					}
+					folds[0][field] = encoded
+				}
+				model["folds"], err = json.Marshal(folds)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := json.Marshal(model)
+				if err != nil {
+					t.Fatal(err)
+				}
+				path := filepath.Join(t.TempDir(), "model.json")
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				fitted, err := loadModel(path)
+				valid := mode == "one" || (mode == "zero" && field != "numeric_scale")
+				if valid {
+					if err != nil {
+						t.Fatalf("explicit fitted value should be valid: %v", err)
+					}
+					p, err := fitted.predict(Record{})
+					if err != nil || !finite(p) || p < 0 || p > 1 {
+						t.Fatalf("predict: %v %v", p, err)
+					}
+				} else if err == nil {
+					t.Fatalf("%s %s should be rejected during load", field, mode)
+				}
+			})
+		}
+	}
 }

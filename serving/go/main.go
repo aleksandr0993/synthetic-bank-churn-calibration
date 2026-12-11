@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -32,14 +34,42 @@ func main() {
 		ReadTimeout: 3 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32 << 10}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go func() {
-		<-ctx.Done()
-		deadline, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = server.Shutdown(deadline)
-	}()
-	fmt.Printf("Serving %s at %s\n", model.ID, *address)
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	listener, err := net.Listen("tcp", *address)
+	if err != nil {
 		log.Fatal(err)
+	}
+	fmt.Printf("Serving %s at %s\n", model.ID, listener.Addr())
+	if err := serveUntilStopped(ctx, server, listener, 10*time.Second); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// Serve returns as soon as Shutdown closes the listener, before active
+// requests finish. Keep the process alive until the drain completes.
+func serveUntilStopped(ctx context.Context, server *http.Server, listener net.Listener, timeout time.Duration) error {
+	done := make(chan error, 1)
+	go func() { done <- server.Serve(listener) }()
+	select {
+	case err := <-done:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		deadline, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		shutdownErr := server.Shutdown(deadline)
+		if shutdownErr != nil {
+			// End remaining connections once the configured drain expires.
+			_ = server.Close()
+		}
+		serveErr := <-done
+		if shutdownErr != nil {
+			return fmt.Errorf("graceful shutdown: %w", shutdownErr)
+		}
+		if !errors.Is(serveErr, http.ErrServerClosed) {
+			return serveErr
+		}
+		return nil
 	}
 }

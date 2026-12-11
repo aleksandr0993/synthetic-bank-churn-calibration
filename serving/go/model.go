@@ -18,16 +18,36 @@ type Record struct {
 	RegionGroup  *string  `json:"region_group"`
 }
 
+// fittedVector rejects absent numeric elements instead of silently interpreting
+// JSON null as a fitted zero. Shape and finite-value checks remain in validate.
+type fittedVector []float64
+
+func (v *fittedVector) UnmarshalJSON(data []byte) error {
+	var raw []*float64
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	values := make(fittedVector, len(raw))
+	for i, value := range raw {
+		if value == nil {
+			return fmt.Errorf("missing fitted numeric element at index %d", i)
+		}
+		values[i] = *value
+	}
+	*v = values
+	return nil
+}
+
 type Fold struct {
-	Median       []float64  `json:"numeric_median"`
-	Mean         []float64  `json:"numeric_mean"`
-	Scale        []float64  `json:"numeric_scale"`
-	Mode         []string   `json:"category_mode"`
-	Categories   [][]string `json:"categories"`
-	Coefficients []float64  `json:"coefficients"`
-	Intercept    float64    `json:"intercept"`
-	A            float64    `json:"sigmoid_a"`
-	B            float64    `json:"sigmoid_b"`
+	Median       fittedVector `json:"numeric_median"`
+	Mean         fittedVector `json:"numeric_mean"`
+	Scale        fittedVector `json:"numeric_scale"`
+	Mode         []string     `json:"category_mode"`
+	Categories   [][]string   `json:"categories"`
+	Coefficients fittedVector `json:"coefficients"`
+	Intercept    *float64     `json:"intercept"`
+	A            *float64     `json:"sigmoid_a"`
+	B            *float64     `json:"sigmoid_b"`
 }
 
 type Model struct {
@@ -88,10 +108,13 @@ func (m *Model) validate() error {
 			}
 			width += len(categories)
 		}
-		if len(f.Coefficients) != width || !finite(f.Intercept) || !finite(f.A) || !finite(f.B) {
+		// A missing or null scalar is not equivalent to the valid value zero.
+		// Validate presence before dereferencing fitted model parameters.
+		if len(f.Coefficients) != width || f.Intercept == nil || f.A == nil || f.B == nil ||
+			!finite(*f.Intercept) || !finite(*f.A) || !finite(*f.B) {
 			return bad()
 		}
-		for _, vals := range [][]float64{f.Median, f.Mean, f.Scale, f.Coefficients} {
+		for _, vals := range []fittedVector{f.Median, f.Mean, f.Scale, f.Coefficients} {
 			for _, v := range vals {
 				if !finite(v) {
 					return bad()
@@ -121,7 +144,7 @@ func (m *Model) predict(r Record) (float64, error) {
 	categorical := []*string{r.Plan, r.RegionGroup}
 	result := 0.0
 	for _, f := range m.Folds {
-		logit := f.Intercept
+		logit := *f.Intercept
 		for j, value := range numeric {
 			x := f.Median[j]
 			if value != nil {
@@ -145,7 +168,7 @@ func (m *Model) predict(r Record) (float64, error) {
 		}
 		// sklearn calibrates decision_function via expit(-(a * decision + b)),
 		// then averages all calibrated fold probabilities.
-		p := sigmoid(-(f.A*logit + f.B))
+		p := sigmoid(-(*f.A*logit + *f.B))
 		if !finite(p) {
 			return 0, fmt.Errorf("input exceeds supported numerical range")
 		}
