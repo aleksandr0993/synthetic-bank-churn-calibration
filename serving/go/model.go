@@ -9,17 +9,23 @@ import (
 	"slices"
 )
 
+const (
+	modelID    = "sber-mbd-mini-inactivity-platt-v1"
+	modelLimit = 1 << 20
+)
+
+var orderedFeatures = []string{"count_m3", "count_m2", "count_m1", "active_days", "recency_days", "types"}
+
 type Record struct {
-	MonthsActive *float64 `json:"months_active"`
-	MonthlyFee   *float64 `json:"monthly_fee"`
-	ServiceCalls *float64 `json:"service_calls"`
-	UsageChange  *float64 `json:"usage_change"`
-	Plan         *string  `json:"plan"`
-	RegionGroup  *string  `json:"region_group"`
+	CountM3     *float64 `json:"count_m3"`
+	CountM2     *float64 `json:"count_m2"`
+	CountM1     *float64 `json:"count_m1"`
+	ActiveDays  *float64 `json:"active_days"`
+	RecencyDays *float64 `json:"recency_days"`
+	Types       *float64 `json:"types"`
 }
 
-// fittedVector rejects absent numeric elements instead of silently interpreting
-// JSON null as a fitted zero. Shape and finite-value checks remain in validate.
+// fittedVector rejects absent elements instead of silently coercing null to zero.
 type fittedVector []float64
 
 func (v *fittedVector) UnmarshalJSON(data []byte) error {
@@ -38,26 +44,21 @@ func (v *fittedVector) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-type Fold struct {
-	Median       fittedVector `json:"numeric_median"`
-	Mean         fittedVector `json:"numeric_mean"`
-	Scale        fittedVector `json:"numeric_scale"`
-	Mode         []string     `json:"category_mode"`
-	Categories   [][]string   `json:"categories"`
-	Coefficients fittedVector `json:"coefficients"`
-	Intercept    *float64     `json:"intercept"`
-	A            *float64     `json:"sigmoid_a"`
-	B            *float64     `json:"sigmoid_b"`
-}
-
 type Model struct {
-	Version     int      `json:"schema_version"`
-	ID          string   `json:"model_id"`
-	Sklearn     string   `json:"sklearn_version"`
-	Seed        int      `json:"seed"`
-	Numeric     []string `json:"numeric_features"`
-	Categorical []string `json:"categorical_features"`
-	Folds       []Fold   `json:"folds"`
+	Version     int          `json:"schema_version"`
+	ID          string       `json:"model_id"`
+	Source      string       `json:"source"`
+	Revision    string       `json:"revision"`
+	License     string       `json:"license"`
+	Target      string       `json:"target"`
+	Features    []string     `json:"features"`
+	Transform   string       `json:"transform"`
+	Mean        fittedVector `json:"scaler_mean"`
+	Scale       fittedVector `json:"scaler_scale"`
+	Weights     fittedVector `json:"logistic_weights"`
+	Bias        *float64     `json:"logistic_bias"`
+	PlattWeight *float64     `json:"platt_weight"`
+	PlattBias   *float64     `json:"platt_bias"`
 }
 
 func loadModel(path string) (*Model, error) {
@@ -66,8 +67,15 @@ func loadModel(path string) (*Model, error) {
 		return nil, err
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > modelLimit {
+		return nil, fmt.Errorf("expected a regular model artifact of at most 1 MiB")
+	}
 	var m Model
-	dec := json.NewDecoder(io.LimitReader(f, 1<<20))
+	dec := json.NewDecoder(io.LimitReader(f, modelLimit+1))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&m); err != nil {
 		return nil, err
@@ -84,53 +92,37 @@ func loadModel(path string) (*Model, error) {
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 func (m *Model) validate() error {
-	if m.Version != 1 || m.ID != "synthetic-churn-sigmoid-v1" || len(m.Folds) != 5 ||
-		!slices.Equal(m.Numeric, []string{"months_active", "monthly_fee", "service_calls", "usage_change"}) ||
-		!slices.Equal(m.Categorical, []string{"plan", "region_group"}) {
-		return fmt.Errorf("unsupported model schema, feature order or fold count")
+	if m.Version != 2 || m.ID != modelID || !slices.Equal(m.Features, orderedFeatures) ||
+		m.Transform != "log1p_then_standard_scale" ||
+		m.Source != "https://huggingface.co/datasets/ai-lab/MBD-mini" ||
+		m.Revision != "4b0d5b4c0b014e02af6c2e6b7b27851e6fb0d5c3" ||
+		m.License != "CC BY 4.0" ||
+		m.Target != "no observed transactions in next three calendar months, not account closure" {
+		return fmt.Errorf("unsupported Sber model schema, feature order, or provenance")
 	}
-	for i, f := range m.Folds {
-		bad := func() error { return fmt.Errorf("invalid fold %d", i) }
-		if len(f.Median) != 4 || len(f.Mean) != 4 || len(f.Scale) != 4 || len(f.Mode) != 2 || len(f.Categories) != 2 {
-			return bad()
+	for _, values := range []fittedVector{m.Mean, m.Scale, m.Weights} {
+		if len(values) != len(orderedFeatures) {
+			return fmt.Errorf("incorrect fitted vector dimension")
 		}
-		width := 4
-		for j, categories := range f.Categories {
-			seen := make(map[string]bool)
-			if len(categories) == 0 || !slices.Contains(categories, f.Mode[j]) {
-				return bad()
-			}
-			for _, c := range categories {
-				if seen[c] {
-					return bad()
-				}
-				seen[c] = true
-			}
-			width += len(categories)
-		}
-		// A missing or null scalar is not equivalent to the valid value zero.
-		// Validate presence before dereferencing fitted model parameters.
-		if len(f.Coefficients) != width || f.Intercept == nil || f.A == nil || f.B == nil ||
-			!finite(*f.Intercept) || !finite(*f.A) || !finite(*f.B) {
-			return bad()
-		}
-		for _, vals := range []fittedVector{f.Median, f.Mean, f.Scale, f.Coefficients} {
-			for _, v := range vals {
-				if !finite(v) {
-					return bad()
-				}
+		for _, v := range values {
+			if !finite(v) {
+				return fmt.Errorf("non-finite fitted parameter")
 			}
 		}
-		for _, x := range f.Scale {
-			if x <= 0 {
-				return bad()
-			}
+	}
+	for _, v := range m.Scale {
+		if v <= 0 {
+			return fmt.Errorf("non-positive scaler parameter")
+		}
+	}
+	for _, v := range []*float64{m.Bias, m.PlattWeight, m.PlattBias} {
+		if v == nil || !finite(*v) {
+			return fmt.Errorf("missing or non-finite scalar parameter")
 		}
 	}
 	return nil
 }
 
-// stable sigmoid preserves correctness for extreme logits without overflowing exp.
 func sigmoid(x float64) float64 {
 	if x >= 0 {
 		return 1 / (1 + math.Exp(-x))
@@ -140,39 +132,19 @@ func sigmoid(x float64) float64 {
 }
 
 func (m *Model) predict(r Record) (float64, error) {
-	numeric := []*float64{r.MonthsActive, r.MonthlyFee, r.ServiceCalls, r.UsageChange}
-	categorical := []*string{r.Plan, r.RegionGroup}
-	result := 0.0
-	for _, f := range m.Folds {
-		logit := *f.Intercept
-		for j, value := range numeric {
-			x := f.Median[j]
-			if value != nil {
-				x = *value
-			}
-			logit += ((x - f.Mean[j]) / f.Scale[j]) * f.Coefficients[j]
+	raw := []*float64{r.CountM3, r.CountM2, r.CountM1, r.ActiveDays, r.RecencyDays, r.Types}
+	logit := *m.Bias
+	for j, value := range raw {
+		// All six inputs are observed counts or days, before log1p scaling.
+		if value == nil || !finite(*value) || *value < 0 || *value > (1<<53)-1 || math.Trunc(*value) != *value {
+			return 0, fmt.Errorf("invalid nonnegative integer for %s", orderedFeatures[j])
 		}
-		offset := len(numeric)
-		for j, value := range categorical {
-			x := f.Mode[j]
-			if value != nil {
-				x = *value
-			}
-			for k, c := range f.Categories[j] {
-				if x == c {
-					logit += f.Coefficients[offset+k]
-					break
-				}
-			}
-			offset += len(f.Categories[j])
-		}
-		// sklearn calibrates decision_function via expit(-(a * decision + b)),
-		// then averages all calibrated fold probabilities.
-		p := sigmoid(-(*f.A*logit + *f.B))
-		if !finite(p) {
-			return 0, fmt.Errorf("input exceeds supported numerical range")
-		}
-		result += p
+		z := (math.Log1p(*value) - m.Mean[j]) / m.Scale[j]
+		logit += z * m.Weights[j]
 	}
-	return result / float64(len(m.Folds)), nil
+	calibrated := *m.PlattWeight*logit + *m.PlattBias
+	if !finite(calibrated) {
+		return 0, fmt.Errorf("input exceeds supported numerical range")
+	}
+	return sigmoid(calibrated), nil
 }

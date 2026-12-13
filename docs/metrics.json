@@ -1,0 +1,79 @@
+{
+  "source": "https://huggingface.co/datasets/ai-lab/MBD-mini",
+  "publisher": "Sber",
+  "license": "CC BY 4.0",
+  "revision": "4b0d5b4c0b014e02af6c2e6b7b27851e6fb0d5c3",
+  "official_detail_archive_sha256": "3f5cba0deb0ace86a7c5dd76ffc39f3320c0920b01ee2e034bdf92c1835f7e11",
+  "raw_transaction_rows": 38764930,
+  "observed_moscow_months": [
+    "2021-01-01",
+    "2022-12-01"
+  ],
+  "window_convention": "start inclusive, end exclusive; each stage uses separate publisher folds",
+  "target": "no observed transactions in next three calendar months, not account closure",
+  "features": [
+    "count_m3",
+    "count_m2",
+    "count_m1",
+    "active_days",
+    "recency_days",
+    "types"
+  ],
+  "seed": 42,
+  "windows": {
+    "train": {
+      "feature_start": "2021-06-01",
+      "index": "2021-09-01",
+      "label_end": "2021-12-01"
+    },
+    "calibration": {
+      "feature_start": "2021-12-01",
+      "index": "2022-03-01",
+      "label_end": "2022-06-01"
+    },
+    "test": {
+      "feature_start": "2022-06-01",
+      "index": "2022-09-01",
+      "label_end": "2022-12-01"
+    }
+  },
+  "portable_formula_parity": {
+    "rows": 17129,
+    "max_absolute_difference": 1.1102230246251565e-16
+  },
+  "cohorts": {
+    "train": {
+      "clients": 47240,
+      "positive": 1544,
+      "rate": 0.032684165961049956
+    },
+    "calibration": {
+      "clients": 16468,
+      "positive": 805,
+      "rate": 0.04888268156424581
+    },
+    "test": {
+      "clients": 17129,
+      "positive": 1075,
+      "rate": 0.06275906357639091
+    }
+  },
+  "test_metrics": {
+    "train_prevalence": {
+      "brier": 0.0597248629819787,
+      "log_loss": 0.24583498196787898,
+      "roc_auc": 0.5
+    },
+    "logistic": {
+      "brier": 0.04434012961322445,
+      "log_loss": 0.1449069097184602,
+      "roc_auc": 0.9340381155460785
+    },
+    "platt": {
+      "brier": 0.04269602416601831,
+      "log_loss": 0.13930650484093687,
+      "roc_auc": 0.9340381155460785
+    }
+  },
+  "calibration_slope": 0.966486366374937
+}

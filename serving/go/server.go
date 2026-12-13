@@ -201,7 +201,7 @@ func (s *Service) handler(batch bool) http.HandlerFunc {
 				failure(w, status, "inference deadline exceeded")
 			} else {
 				status = 400
-				failure(w, status, "input exceeds supported numerical range")
+				failure(w, status, err.Error())
 			}
 			return
 		}

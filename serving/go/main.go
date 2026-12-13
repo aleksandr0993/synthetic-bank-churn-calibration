@@ -17,7 +17,7 @@ import (
 
 func main() {
 	address := flag.String("addr", "127.0.0.1:8080", "HTTP address")
-	modelPath := flag.String("model", "../generated/model.json", "JSON model artifact")
+	modelPath := flag.String("model", "../model.json", "JSON model artifact")
 	workers := flag.Int("workers", min(runtime.GOMAXPROCS(0), 128), "global inference concurrency")
 	inflight := flag.Int("max-inflight", 64, "maximum concurrent prediction requests")
 	deadline := flag.Duration("timeout", 2*time.Second, "inference deadline")
