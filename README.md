@@ -1,119 +1,73 @@
-# Churn Probability Calibration | Synthetic Portfolio Demo
+# Sber MBD-mini: customer transaction inactivity
 
-Небольшой самостоятельный проект по прогнозированию вероятности оттока клиентов вымышленного сервиса. Цель — показать воспроизводимый ML-процесс, корректную валидацию вероятностей и отсутствие утечек данных. Это не промышленная модель, не результаты реального банка и не исходник учебной работы.
+This experiment uses only transaction events from [MBD-mini, Sber AI Lab](https://huggingface.co/datasets/ai-lab/MBD-mini) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). The dataset is anonymized by the publisher. No customer rows are committed or exported. The task is to predict the absence of observed transactions over the next three calendar months among customers with past activity. This is a proxy for inactivity, not an account-closure label or a business-impact claim.
 
-## Методология
+## Reproduce
 
-1. Генератор создаёт 4 000 синтетических наблюдений и бинарную целевую переменную. Только числовые и вымышленные категориальные признаки; часть пропусков добавляется намеренно.
-2. Stratified train/test split в пропорции 75/25, random seed 42. Тестовая выборка исключена из обучения.
-3. `Pipeline` + `ColumnTransformer`: числовые признаки — медиана и масштабирование; категориальные — наиболее частая категория и one-hot с обработкой незнакомых категорий. Все преобразования обучаются на train (а при CV — внутри каждого обучающего фолда).
-4. Базовая модель — логистическая регрессия с балансировкой классов. Калибровка вероятностей — sigmoid, 5-fold stratified CV на train; веса классов специально иллюстрируют возможное смещение вероятностей.
-5. На одном неизменном test сравниваются базовая модель, калиброванная и константная вероятность, рассчитанная по train.
+Use Python 3.12. Download the pinned publisher archive to a separate data directory; it is 1,968,727,441 bytes. The extractor verifies the publisher SHA-256, copies only the 400 transaction Parquet files from the five official customer folds, and records their hashes locally. Training and holdout parity require that extractor output; they reject missing, extra, or changed Parquet files. Keep this directory private and unchanged while a run is in progress.
 
-## Результат локального воспроизводимого прогона
-
-| Модель | ROC AUC ↑ | Brier ↓ | Log loss ↓ |
-| --- | ---: | ---: | ---: |
-| Константный baseline | 0.5000 | 0.2221 | 0.6363 |
-| Logistic regression (balanced) | 0.7601 | 0.1983 | 0.5790 |
-| Sigmoid calibrated | 0.7601 | 0.1815 | 0.5371 |
-
-На данном синтетическом наборе Brier уменьшился на 8.5%, log loss — на 7.2%, ранжирование практически не изменилось. Это демонстрация механизма, не подтверждение производственной эффективности. Конкретные показатели не переносятся на реальные данные.
-
-![Reliability curve on synthetic held-out data](docs/reliability.png)
-
-## Запуск (Python 3.12)
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
+```sh
 python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
-python churn.py --plot reliability.png
+mkdir -p data
+curl -fL 'https://huggingface.co/datasets/ai-lab/MBD-mini/resolve/4b0d5b4c0b014e02af6c2e6b7b27851e6fb0d5c3/detail.tar.gz' -o data/detail.tar.gz
+python extract_sber.py --archive data/detail.tar.gz --output data/trx
+OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 python run_sber.py --trx-dir data/trx --threads 3 --output docs/metrics.json --model serving/model.json
 ```
 
-JSON-отчёт содержит агрегированные метрики и точки reliability curve; график создаётся локально из синтетики. Не нужны API-ключи, исходные данные, аккаунты или сеть после установки библиотек.
+Archive SHA-256: `3f5cba0deb0ace86a7c5dd76ffc39f3320c0920b01ee2e034bdf92c1835f7e11`. Do not add the data directory to Git. The model JSON comprises fitted coefficients and scaling parameters only; no rows or customer IDs.
 
-## Go: сервис ML-инференса
+## Design
 
-Новое расширение показывает, как отделить обучение модели от её исполнения в HTTP-сервисе с небольшой областью ответственности. Исходный Python-эксперимент и разбиение train/test не изменены.
+The archive contained 38,764,930 transaction events, January 2021 through December 2022 in Moscow time (UTC+03). We exclude the possibly partial edge months and use the latest 18 inner calendar months, with observations present in every month. The six-month windows do not overlap; each contains three observed months of features and three subsequent months for the outcome. Customers are disjoint by Sber's folds and a runtime cross-fold check. Each customer appears at most once in this experiment.
 
-```text
-Python / scikit-learn                       Go / net/http
-  synthetic generator                       versioned model.json
-  holdout split            JSON export      median/mode imputation
-  5-fold sigmoid ensemble ────────────────> standardization + one-hot
-  parity reference                           5 calibrated scores → mean
-                                               │
-                                      /predict, /predict/batch
-                                      /health, /metrics
+| Stage | Folds | Feature start | Index date | Label end (exclusive) | Eligible clients | Inactive |
+|---|---|---|---|---|---:|---:|
+| Train | 0–2 | 2021-06-01 | 2021-09-01 | 2021-12-01 | 47,240 | 1,544 |
+| Calibration | 3 | 2021-12-01 | 2022-03-01 | 2022-06-01 | 16,468 | 805 |
+| Test | 4 | 2022-06-01 | 2022-09-01 | 2022-12-01 | 17,129 | 1,075 |
+
+Only backward-looking transaction counts by month, active days, recency and event-type diversity are features. They are log-transformed and standardized using only the training cohort. Logistic regression uses the training cohort, and a separate logistic fit on the earlier calibration cohort implements Platt scaling. The only test evaluation is on the held-out later fold. A fixed training-prevalence model is the no-feature baseline.
+
+| Test model | Brier ↓ | Log loss ↓ | ROC-AUC ↑ |
+|---|---:|---:|---:|
+| Training prevalence | 0.059725 | 0.245835 | 0.500000 |
+| Logistic regression | 0.044340 | 0.144907 | 0.934038 |
+| Platt calibrated | 0.042696 | 0.139307 | 0.934038 |
+
+Relative Brier improvement vs uncalibrated logistic: 3.71%. Python's independent portable inference formula matched the fitted pipeline on all 17,129 holdout inputs (max absolute difference 1.11e-16). Two runs reproduced the aggregate model metrics. Go HTTP predictions also matched the Python formula on all 17,129 held-out observations (maximum difference 3.33e-16). This is one held-out observation period; it does not establish a general calibration advantage or production robustness. Interest in other Sber products, moves to different payment methods, and transactions outside the tracked stream are not observable.
+
+## Go inference
+
+The published model file contains aggregate coefficients for the same fitted
+Sber model. Building the Go service does not download the data or retrain it.
+Run with Docker Compose (`docker compose up --build`), or from `serving/go`:
+
+```sh
+go run . --addr 127.0.0.1:8080 --model ../model.json
 ```
 
-Экспорт содержит параметры предобработки, линейной модели и sigmoid-калибратора **каждого** из пяти фолдов, а не только одной логистической регрессии. Для бинарной модели с классами [0, 1] вычисляется `mean(sigmoid(-(a*z+b)))` по всем фолдам, где `z` — decision function. Пропуск заменяется медианой/модой соответствующего обучающего фолда; незнакомая категория кодируется нулевым one-hot-вектором. Формат версионирован, проверяется до запуска; pickle и Python во время Go-инференса не нужны. Это узкий формат только для данной модели, не универсальная сериализация sklearn.
+`GET /health` and `GET /metrics` expose service state. For a single prediction,
+send the six numeric transaction aggregates as a JSON object to `POST /predict`;
+`POST /predict/batch` accepts a `records` array. Use the same feature definitions
+and Moscow-calendar windows as the Python pipeline. Do not send customer IDs
+or raw transactions to the service.
 
-### Запуск и проверка (Go 1.23+, проверочный тулчейн 1.26.12)
+```sh
+curl -fsS http://127.0.0.1:8080/predict \
+  -H 'Content-Type: application/json' \
+  --data '{"count_m3":8,"count_m2":6,"count_m1":3,"active_days":10,"recency_days":12,"types":4}'
+```
 
-Из корня проекта после установки зафиксированных Python-зависимостей:
+The example shows the input shape only; it is not a training or evaluation
+record. The committed model and metrics are at [serving/model.json](serving/model.json)
+and [docs/metrics.json](docs/metrics.json). See [PROVENANCE.md](PROVENANCE.md)
+for attribution and scope.
 
-```bash
-python serving/export_model.py
-(cd serving/go && go test -race -v ./... && go vet ./...)
+To reproduce the Go/Python comparison after extracting the transaction data:
+
+```sh
 (cd serving/go && go build -o ../generated/churn-go .)
-python serving/check_and_benchmark.py --skip-benchmark
-./serving/generated/churn-go --model serving/generated/model.json --workers 4
+python serving/check_go_parity.py --trx-dir data/trx --experiment-script run_sber.py \
+  --model serving/model.json --server-bin serving/generated/churn-go
 ```
-
-Тест проверяет все 1000 holdout-прогнозов и 3 дополнительных случая (все пропуски, неизвестные категории, экстремальные значения). Допустимая максимальная абсолютная ошибка относительно sklearn: 1e-12. Runtime-интеграция дополнительно запускает оба HTTP-сервиса и проверяет ответы и метрики. Экспорт и результаты проверок хранятся в игнорируемой папке `serving/generated/`, не вносят данные в Git.
-
-Другой терминал:
-
-```bash
-curl -s http://127.0.0.1:8080/health
-curl -s http://127.0.0.1:8080/predict -H 'Content-Type: application/json' \
-  -d '{"months_active":24,"monthly_fee":49.90,"service_calls":2,"usage_change":-0.3,"plan":"plus","region_group":"group_a"}'
-curl -s http://127.0.0.1:8080/predict/batch -H 'Content-Type: application/json' \
-  -d '{"records":[{"plan":"basic","monthly_fee":null},{"plan":"new_plan","monthly_fee":60}]}'
-curl -s http://127.0.0.1:8080/metrics
-```
-
-- `POST /predict`: один объект признаков → вероятность и ID модели.
-- `POST /predict/batch`: 1–512 объектов → вероятности в исходном порядке и ID модели. Пропущенные поля и null означают пропуски. Неизвестные имена полей, ошибочный тип и превышение размера отклоняются.
-- Ограничение тела 1 MiB, максимум 64 одновременно обрабатываемых HTTP prediction-запроса (429 при перегрузке); worker pool с общим лимитом активных вычислений, сохраняет порядок batch-ответа; timeout inference 2 s (504 при исчерпании), отдельные HTTP read/write timeouts. Метрики в JSON: число запросов, ошибок, прогнозов, отказов, суммарная задержка и накопительные histogram buckets в микросекундах. `/health` и `/metrics` не входят в статистику предсказаний.
-- Сервис по умолчанию слушает localhost; пример не включает аутентификацию, TLS, distributed tracing, инфраструктуру мониторинга, шину событий и механизм обновления модели.
-
-Контейнерный запуск из корня проекта:
-
-```bash
-docker compose up --build
-curl -s http://127.0.0.1:8080/health
-docker compose down
-```
-
-Docker использует отдельные builder stages для обучения/экспорта Python и Go, минимальный runtime (Go-бинарник и модель) с non-root, read-only filesystem и локальным портом.
-
-### Сравнение latency и throughput
-
-```bash
-python serving/check_and_benchmark.py --requests 200 --duration 2 --concurrency 4 --workers 4 --repetitions 3
-```
-
-Оба сервиса получают одинаковые JSON-запросы по loopback HTTP с persistent connections, прогревом и чередованием очередности. В каждом измерении 4 клиента повторяют одинаковый детерминированный пул из 200 запросов в течение 2 секунд; завершение уже начатых запросов учитывается. Для одинакового фиксированного количества запросов задайте `--duration 0`. Референс: Python `ThreadingHTTPServer` с исходным sklearn Pipeline, выполняющий batch predict_proba векторизованно. BLAS ограничен одним потоком для уменьшения oversubscription. Для batch=1 и batch=32 измеряются p50/p95/p99, успешные запросы/с и прогнозы/с, ошибки. Запуск сервера и обучение не включены в измерение. Отчёт `serving/generated/benchmark.json` содержит все повторы и описание среды. Числа характеризуют только эту модель, нагрузку и устройство; это сравнение двух способов исполнения (специализированный скалярный Go runtime и универсальный sklearn pipeline), а не чистый benchmark языков; общий Python load generator тоже может ограничивать throughput. Числа не доказывают производительность реального ML-продукта и не заменяют benchmark в целевой инфраструктуре.
-
-### Один фактический локальный прогон (10.12.2026)
-
-Linux x86-64 (9 доступных CPU), Python 3.12.16 / scikit-learn 1.8.0, Go 1.26.12; 4 Go workers, 4 клиента; три 2-секундных измерения после прогрева для каждой строки. Ошибка Go относительно исходного sklearn на 1003 тестовых примерах не более 2.22e-16. Таблица показывает медиану из трёх отдельных измерений; CSV всех повторов: [docs/serving-benchmark.csv](docs/serving-benchmark.csv).
-
-| Batch | Реализация | Median p50, мс | Median p95, мс | Median p99, мс | Median req/s | Median predictions/s | Ошибки / запросы |
-|---:|---|---:|---:|---:|---:|---:|---:|
-| 1 | go | 0.355 | 0.717 | 1.001 | 10273.1 | 10273.1 | 0 / 61831 |
-| 1 | python | 48.397 | 72.179 | 85.781 | 81.5 | 81.5 | 0 / 493 |
-| 32 | go | 0.367 | 0.784 | 1.063 | 9665.2 | 309286.7 | 0 / 57857 |
-| 32 | python | 50.957 | 74.301 | 91.286 | 76.6 | 2449.8 | 0 / 464 |
-
-Go существенно сокращает накладные расходы этого маленького pipeline в данном локальном опыте. Не сравниваем языки при одинаковом алгоритмическом runtime: в Python используется полный sklearn/pandas pipeline; для вывода о языке нужна также оптимизированная Python-реализация тех же формул. 2 секунды на измерение — пилот, а не длительный production load test; Docker Compose конфигурация подготовлена, запуск контейнера на измерительной машине не проверялся.
-
-## Ограничения
-
-Синтетическое распределение, одна holdout-выборка, иллюстративная модель без прогнозов реального бизнеса. Для production потребуются проверка временного разделения, смещения, устойчивости и экономической стоимости ошибок, а также отдельный privacy review. Выбор модели/порогов по тесту не выполняется.
-
-

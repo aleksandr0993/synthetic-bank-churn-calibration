@@ -1,3 +1,3 @@
-module synthetic-churn-serving
+module sber-inactivity-serving
 
 go 1.23

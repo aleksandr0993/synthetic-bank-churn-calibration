@@ -1,0 +1,44 @@
+{
+  "schema_version": 2,
+  "model_id": "sber-mbd-mini-inactivity-platt-v1",
+  "source": "https://huggingface.co/datasets/ai-lab/MBD-mini",
+  "revision": "4b0d5b4c0b014e02af6c2e6b7b27851e6fb0d5c3",
+  "license": "CC BY 4.0",
+  "target": "no observed transactions in next three calendar months, not account closure",
+  "features": [
+    "count_m3",
+    "count_m2",
+    "count_m1",
+    "active_days",
+    "recency_days",
+    "types"
+  ],
+  "transform": "log1p_then_standard_scale",
+  "scaler_mean": [
+    2.3274139883606626,
+    2.3525535231403767,
+    2.3216006943915057,
+    3.075195847232666,
+    1.6062824535514018,
+    1.500855924547584
+  ],
+  "scaler_scale": [
+    1.2636148542825698,
+    1.2501433519671097,
+    1.238299504030744,
+    1.0632601726807602,
+    1.0015286097000617,
+    0.5979128057180749
+  ],
+  "logistic_weights": [
+    -0.25971829183621475,
+    -0.4744635728456439,
+    -0.9825553734094191,
+    -1.0970803486282572,
+    0.3889673014188052,
+    0.6541384757655663
+  ],
+  "logistic_bias": -6.024557395237918,
+  "platt_weight": 0.966486366374937,
+  "platt_bias": 0.2946867837187052
+}

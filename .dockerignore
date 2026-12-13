@@ -2,5 +2,10 @@
 **/__pycache__
 **/*.pyc
 .venv
-serving/generated
 .env*
+data
+serving/generated
+
+**/*.parquet
+**/*.tar.gz
+**/*.part
